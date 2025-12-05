@@ -1,0 +1,333 @@
+---
+title: "Final Project"
+author: "Addisu Tereda"
+date: "`r Sys.Date()`"
+output: html_document
+---
+1. R Packages Used and Their Functions
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+
+## R Markdown
+```{r}
+library(dplyr)
+library(broom)
+library(car)
+library(broom)
+library(dplyr)
+library(haven)
+library(tidyr)
+library(dplyr)
+library(car)
+```
+```{r}
+install.packages("ResourceSelection")  # if not already installed
+library(ResourceSelection)
+```
+
+
+2. Load NHANES datasets
+
+```{r}
+# Download DEMO dataset (contains gender, age, race, income, education)
+demo <- read_xpt("P_DEMO.xpt") %>%
+  select(SEQN,
+         RIAGENDR,   # Gender
+         RIDAGEYR,   # Age
+         RIDRETH3,   # Race/Hispanic origin
+         DMDEDUC2)   # Education 20+
+        
+# Download Diabetes questionnaire
+diq <-read_xpt("P_DIQ.xpt") %>%
+  select(SEQN,
+         DIQ010)     # Doctor told you have diabetes
+
+# Download Blood pressure questionnaire
+bpq <- read_xpt("P_BPQ.xpt") %>%
+  select(SEQN,
+         BPQ030,     # Told high blood pressure 2+ times
+         BPQ060)     # Ever had blood cholesterol checked
+
+# Smoking questionnaire
+smq <- read_xpt("P_SMQ.xpt") %>%
+  select(SEQN,
+         SMQ020)     # Smoked at least 100 cigarettes
+
+# Health questionnaire (HIQ)
+hiq <- read_xpt("P_HIQ.xpt") %>%
+  select(SEQN,
+         HIQ011)     # Health indicator
+# Body measures: includes BMI
+bmx <- read_xpt("P_BMX.xpt") %>%
+  select(SEQN, BMXBMI)   # <-- BMI
+
+```
+3. Merge variables
+```{r}
+# Merge datasets by SEQN
+# ---------
+nhanes_final <- demo %>%
+  left_join(diq, by = "SEQN") %>%
+  left_join(bpq, by = "SEQN") %>%
+  left_join(smq, by = "SEQN") %>%
+  left_join(hiq, by = "SEQN") %>%
+  left_join(bmx, by = "SEQN")
+
+# View final dataset
+head(nhanes_final)
+```
+4. Rename variables for readability
+
+```{r}
+nhanes_final <- nhanes_final %>%
+  rename(
+    id              = SEQN,
+    gender          = RIAGENDR,
+    age             = RIDAGEYR,
+    race_ethnicity  = RIDRETH3,
+    education       = DMDEDUC2,
+    diabetes_dx     = DIQ010,
+    htn_dx          = BPQ030,
+    chol_screen     = BPQ060,
+    smoked_100      = SMQ020,
+    health_insurance   = HIQ011,
+    bmi             = BMXBMI
+  )
+
+```
+
+5. Apply exclusions Sequentially, include participants to create the final analytic dataset, ensuring complete data for outcome and covariates. .
+```{r}
+analysis_data <- nhanes_final %>%
+  
+  # 1. Age ≥ 40
+  filter(age > 40) %>%
+  
+  # 2. Hypertension diagnosis
+  #    Exclude: 9 = DK, NA
+  filter(htn_dx %in% c(1, 2)) %>%
+  
+  # 3. Cholesterol screening
+  #    Exclude: 7 = Refused, 9 = DK, NA
+  filter(chol_screen %in% c(1, 2)) %>%
+  
+  # 4. Smoking assessment
+  #    Exclude: 7 = Refused, 9 = DK, NA
+  filter(smoked_100 %in% c(1, 2)) %>%
+  
+  # 5. Diabetes diagnosis
+  #    Exclude: 9 = DK, NA
+  filter(diabetes_dx %in% c(1, 2, 3)) %>%   # valid DIQ010 values
+  filter(!diabetes_dx %in% c(9)) %>%        # exclude 9
+  
+  # 6. BMI
+  #    Exclude: NA only
+  filter(!is.na(bmi)) %>%
+  
+  # 7. Education variable
+  #    Exclude: 7 = Refused, 9 = DK, NA
+  filter(education %in% c(1,2,3,4,5))       # valid codes only
+```
+
+6 define outcome: cholesterol screening
+```{r}
+# Recode outcome: 1 = screened, 0 = not screened
+analysis_data <- analysis_data %>%
+  mutate(chol_binary = ifelse(chol_screen == 1, 1, 0))
+```
+```{r}
+# Hypertension by cholesterol screening
+table(analysis_data$htn_dx, analysis_data$chol_screen)
+prop.table(table(analysis_data$htn_dx, analysis_data$chol_screen), margin = 2)
+```
+```{r}
+library(dplyr)
+
+analysis_data %>%
+  group_by(chol_screen) %>%
+  summarise(
+    mean_age = mean(age, na.rm = TRUE),
+    sd_age = sd(age, na.rm = TRUE),
+    mean_bmi = mean(bmi, na.rm = TRUE),
+    sd_bmi = sd(bmi, na.rm = TRUE)
+  )
+
+```
+7. Categorize race and education
+```{r}
+analysis_data <- analysis_data %>%
+  mutate(
+    # Education categories
+    education_cat = case_when(
+      education %in% c(1, 2) ~ "<High school",
+      education == 3 ~ "High school",
+      education == 4 ~ "Some college",
+      education == 5 ~ "College+",
+      TRUE ~ NA_character_
+    ),
+    education_cat = factor(
+      education_cat,
+      levels = c("<High school", "High school", "Some college", "College+")
+    ),
+    
+    # BMI categories
+    bmi_cat = case_when(
+      bmi < 25 ~ "Underweight/Normal",
+      bmi >= 25 & bmi < 30 ~ "Overweight",
+      bmi >= 30 ~ "Obese",
+      TRUE ~ NA_character_
+    ),
+    
+    # Race categories
+    race_cat = case_when(
+      race %in% c(1, 2) ~ "Hispanic",
+      race == 3 ~ "NH White",
+      race == 4 ~ "NH Black",
+      race == 6 ~ "NH Asian",
+      race == 7 ~ "Other",
+      TRUE ~ NA_character_
+    ),
+    race_cat = factor(
+      race_cat,
+      levels = c("Hispanic", "NH White", "NH Black", "NH Asian", "Other")
+    )
+  )
+
+```
+
+```{r}
+library(dplyr)
+
+analysis_data <- analysis_data %>%
+  mutate(
+    # Education categories
+    education_cat = case_when(
+      education %in% c(1, 2) ~ "<High school",
+      education == 3 ~ "High school",
+      education == 4 ~ "Some college",
+      education == 5 ~ "College+",
+      TRUE ~ NA_character_
+    ),
+    education_cat = factor(
+      education_cat,
+      levels = c("<High school", "High school", "Some college", "College+")
+    ),
+    
+    # Race categories
+    race_cat = case_when(
+      race_ethnicity %in% c(1, 2) ~ "Hispanic",
+      race_ethnicity == 3 ~ "NH White",
+      race_ethnicity == 4 ~ "NH Black",
+      race_ethnicity == 6 ~ "NH Asian",
+      race_ethnicity == 7 ~ "Other",
+      TRUE ~ NA_character_
+    ),
+    race_cat = factor(race_cat, levels = c("Hispanic", "NH White", "NH Black", "NH Asian", "Other"))
+  )
+
+```
+
+
+```{r}
+chisq.test(table(analysis_data$htn_dx, analysis_data$chol_screen))
+chisq.test(table(analysis_data$smoked_100, analysis_data$chol_screen))
+
+```
+```{r}
+t.test(age ~ chol_screen, data = analysis_data)
+t.test(bmi ~ chol_screen, data = analysis_data)
+
+```
+```{r}
+
+# Logistic regression without income_pir
+model <- glm(
+  chol_binary ~ htn_dx + age + gender + race_cat + education_cat + bmi + smoked_100,
+  family = binomial(),
+  data = analysis_data
+)
+
+# Summary
+summary(model)
+
+# Adjusted odds ratios + 95% CI
+exp(cbind(OR = coef(model), confint(model)))
+
+```
+```{r}
+# Tidy model output with OR and 95% CI
+tidy(model, conf.int = TRUE, exponentiate = TRUE)
+```
+```{r}
+# Outcome must be binary 0/1
+analysis_data <- analysis_data %>%
+  mutate(
+    chol_screen = case_when(
+      chol_screen == 1 ~ 1,
+      chol_screen == 2 ~ 0,
+      TRUE ~ NA_real_
+    )
+  )
+
+# Base unadjusted model: HTN -> Cholesterol Screening
+model_base <- glm(chol_screen ~ htn_dx, family = binomial(), data = analysis_data)
+
+OR_base <- exp(coef(model_base)["htn_dx"])
+OR_base
+
+```
+```{r}
+# Potential confounders based on prior literature
+potential_confounders <- c("age", "gender", "race_ethnicity", "education", "bmi", "smoked_100", "diabetes_dx", "health_insurance")
+
+results <- data.frame(variable = character(), OR_adj = numeric(), change = numeric())
+
+for (v in potential_confounders) {
+  f <- as.formula(paste("chol_screen ~ htn_dx +", v))
+  m <- glm(f, family = binomial(), data = analysis_data)
+  
+  OR_adj <- exp(coef(m)["htn_dx"])
+  change <- abs((OR_adj - OR_base) / OR_base) * 100
+  
+  results <- rbind(results, data.frame(variable = v, OR_adj = OR_adj, change = change))
+}
+
+results
+
+# Select confounders with >10% change
+selected_confounders <- results %>%
+  filter(change > 10) %>%
+  pull(variable)
+
+selected_confounders
+
+```
+```{r}
+formula_final <- as.formula(
+  paste("chol_screen ~ htn_dx +", paste(selected_confounders, collapse = " + "))
+)
+
+model_final <- glm(formula_final, family = binomial(), data = analysis_data)
+
+# Adjusted ORs with 95% CI
+tidy(model_final, conf.int = TRUE, exponentiate = TRUE)
+```
+```{r}
+model_interact_gender <- update(model_final, . ~ . + htn_dx * gender)
+summary(model_interact_gender)
+
+```
+```{r}
+model_interact_race <- update(model_final, . ~ . + htn_dx * race_ethnicity)
+summary(model_interact_race)
+
+```
+```{r}
+vif(model_final)
+```
+```{r}
+hoslem.test(analysis_data$chol_screen, fitted(model_final), g = 10)
+```
+
+
